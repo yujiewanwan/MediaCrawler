@@ -48,6 +48,11 @@ FORBIDDEN_KEYS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def disable_public_douyin_user_info(monkeypatch):
+    monkeypatch.setattr(config, "DY_PRESERVE_PUBLIC_USER_INFO", False)
+
+
 # ----------------------------- mock payload -----------------------------
 
 def _build_aweme_item() -> dict:
@@ -330,9 +335,11 @@ def test_douyin_store_end_to_end_sqlite(monkeypatch):
     assert row.cover_url == "http://x/cover.jpg"
     assert row.video_download_url == "http://x/video_h264.mp4"
     assert row.music_download_url == "http://x/music.mp3"
-    # 禁用列在 ORM 上不存在(自省)
+    # Fork 的 ORM 保留可选公开字段，但匿名模式不得向这些列写入值。
     orm_cols = {c.name for c in DouyinAweme.__table__.columns}
-    assert not (orm_cols & FORBIDDEN_KEYS), f"ORM 仍含禁用列: {orm_cols & FORBIDDEN_KEYS}"
+    assert FORBIDDEN_KEYS.issubset(orm_cols)
+    for field in FORBIDDEN_KEYS:
+        assert getattr(row, field) is None
     # captured 的所有 key 都是合法 ORM 列(无悬空 key)
     assert set(captured.keys()).issubset(orm_cols), (
         f"captured 含非 ORM 列: {set(captured.keys()) - orm_cols}"

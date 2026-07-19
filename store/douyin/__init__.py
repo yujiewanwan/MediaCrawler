@@ -155,6 +155,37 @@ def _extract_music_download_url(aweme_detail: Dict) -> str:
     return music_url
 
 
+def _first_url(image: Dict) -> str:
+    url_list = (image or {}).get("url_list", [])
+    return url_list[0] if url_list else ""
+
+
+def _extract_douyin_user_info(user_info: Dict) -> Dict:
+    creator_hash = anonymize_user_id(user_info.get("uid"))
+    if not config.DY_PRESERVE_PUBLIC_USER_INFO:
+        return {
+            "creator_hash": creator_hash,
+            "nickname": mask_nickname(user_info.get("nickname")),
+        }
+
+    sec_uid = user_info.get("sec_uid", "")
+    return {
+        "creator_hash": creator_hash,
+        "user_id": user_info.get("uid", ""),
+        "sec_uid": sec_uid,
+        "short_user_id": user_info.get("short_id", ""),
+        "user_unique_id": user_info.get("unique_id", ""),
+        "nickname": user_info.get("nickname", ""),
+        "avatar": _first_url(
+            user_info.get("avatar_thumb", {}) or user_info.get("avatar_medium", {})
+        ),
+        "user_signature": user_info.get("signature", ""),
+        "custom_verify": user_info.get("custom_verify", ""),
+        "enterprise_verify_reason": user_info.get("enterprise_verify_reason", ""),
+        "profile_url": f"https://www.douyin.com/user/{sec_uid}" if sec_uid else "",
+    }
+
+
 async def update_douyin_aweme(aweme_item: Dict):
     aweme_id = aweme_item.get("aweme_id")
     user_info = aweme_item.get("author", {})
@@ -165,8 +196,7 @@ async def update_douyin_aweme(aweme_item: Dict):
         "title": aweme_item.get("desc", ""),
         "desc": aweme_item.get("desc", ""),
         "create_time": aweme_item.get("create_time"),
-        "creator_hash": anonymize_user_id(user_info.get("uid")),  # 创作者匿名哈希(不存原始 uid)
-        "nickname": mask_nickname(user_info.get("nickname")),  # 用户昵称(已脱敏)
+        **_extract_douyin_user_info(user_info),
         "liked_count": str(interact_info.get("digg_count")),
         "collected_count": str(interact_info.get("collect_count")),
         "comment_count": str(interact_info.get("comment_count")),
@@ -179,6 +209,8 @@ async def update_douyin_aweme(aweme_item: Dict):
         "note_download_url": ",".join(_extract_note_image_list(aweme_item)),
         "source_keyword": source_keyword_var.get(),
     }
+    if config.DY_PRESERVE_PUBLIC_USER_INFO:
+        save_content_item["ip_location"] = aweme_item.get("ip_label", "")
     utils.logger.info(f"[store.douyin.update_douyin_aweme] douyin aweme id:{aweme_id}, title:{save_content_item.get('title')}")
     await DouyinStoreFactory.create_store().store_content(content_item=save_content_item)
 
@@ -203,22 +235,44 @@ async def update_dy_aweme_comment(aweme_id: str, comment_item: Dict):
         "create_time": comment_item.get("create_time"),
         "aweme_id": aweme_id,
         "content": comment_item.get("text"),
-        "creator_hash": anonymize_user_id(user_info.get("uid")),  # 创作者匿名哈希(不存原始 uid)
-        "nickname": mask_nickname(user_info.get("nickname")),  # 用户昵称(已脱敏)
+        **_extract_douyin_user_info(user_info),
         "sub_comment_count": str(comment_item.get("reply_comment_total", 0)),
         "like_count": (comment_item.get("digg_count") if comment_item.get("digg_count") else 0),
         "last_modify_ts": utils.get_current_timestamp(),
         "parent_comment_id": parent_comment_id,
         "pictures": ",".join(_extract_comment_image_list(comment_item)),
     }
+    if config.DY_PRESERVE_PUBLIC_USER_INFO:
+        save_comment_item["ip_location"] = comment_item.get("ip_label", "")
     utils.logger.info(f"[store.douyin.update_dy_aweme_comment] douyin aweme comment: {comment_id}, content: {save_comment_item.get('content')}")
 
     await DouyinStoreFactory.create_store().store_comment(comment_item=save_comment_item)
 
 
-async def save_creator(user_id: str, creator: Dict):
-    # 教学版：创作者个人资料(昵称/性别/头像/签名/IP/粉丝数等)不再落库，防骚扰。
-    return
+async def save_creator(
+    user_id: str,
+    creator: Dict,
+    source_aweme_id: str = "",
+    source_comment_ids: List[str] | None = None,
+):
+    if not config.DY_PRESERVE_PUBLIC_USER_INFO:
+        return
+
+    user_info = creator.get("user", creator)
+    sec_uid = user_info.get("sec_uid") or user_id
+    creator_item = {
+        **_extract_douyin_user_info(user_info),
+        "sec_uid": sec_uid,
+        "profile_url": f"https://www.douyin.com/user/{sec_uid}",
+        "follower_count": user_info.get("follower_count"),
+        "following_count": user_info.get("following_count"),
+        "aweme_count": user_info.get("aweme_count"),
+        "total_favorited": user_info.get("total_favorited"),
+        "source_aweme_id": source_aweme_id,
+        "source_comment_ids": source_comment_ids or [],
+        "last_modify_ts": utils.get_current_timestamp(),
+    }
+    await DouyinStoreFactory.create_store().store_creator(creator=creator_item)
 
 
 async def update_dy_aweme_image(aweme_id, pic_content, extension_file_name):

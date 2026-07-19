@@ -20,6 +20,37 @@
 # Douyin platform configuration
 PUBLISH_TIME_TYPE = 0
 
+# Prime Contact integration: retain public Douyin identity fields from posts,
+# comments and public profile responses. Disable this to keep the upstream
+# teaching edition's anonymized storage behavior.
+DY_PRESERVE_PUBLIC_USER_INFO = True
+
+# Post/comment collection does not fetch commenter homepages. Use the separate
+# `commenter-profile` mode when public bio enrichment is needed.
+DY_FETCH_COMMENTER_PROFILES = False
+
+# Random delay before each Douyin API request.
+DY_MIN_REQUEST_INTERVAL = 8
+DY_MAX_REQUEST_INTERVAL = 20
+
+# Fetch every available first-level and second-level comment for each requested
+# aweme. The platform can still omit, rate-limit, or otherwise withhold data.
+DY_FETCH_ALL_COMMENTS = True
+DY_FETCH_SUB_COMMENTS = True
+
+# Stop comment pagination after this many unique comments, then continue with
+# the commenter-profile enrichment phase. Set to None to crawl without a cap.
+DY_MAX_COMMENTS_PER_POST = 2500
+
+# JSONL file or glob produced by the comment crawler. This is only used by
+# the `commenter-profile` mode to resume public-profile enrichment separately.
+DY_COMMENTER_PROFILE_SOURCE = ""
+
+# Launch a persistent, dedicated Douyin browser instead of attaching to the
+# user's daily browser. Log in once in this profile; later runs reuse it
+# without Chrome's existing-browser CDP authorization dialog.
+DY_CDP_CONNECT_EXISTING = False
+
 # Specify DY video URL list (supports multiple formats)
 # Supported formats:
 # 1. Full video URL: "https://www.douyin.com/video/7525538910311632128"

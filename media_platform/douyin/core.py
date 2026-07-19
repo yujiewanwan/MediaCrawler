@@ -18,6 +18,8 @@
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
 import asyncio
+import glob
+import json
 import os
 import random
 from asyncio import Task
@@ -32,6 +34,7 @@ from playwright.async_api import (
 )
 
 import config
+from config import dy_config
 from base.base_crawler import AbstractCrawler
 from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import douyin as douyin_store
@@ -121,14 +124,15 @@ class DouYinCrawler(AbstractCrawler):
             elif config.CRAWLER_TYPE == "creator":
                 # Get the information and comments of the specified creator
                 await self.get_creators_and_videos()
+            elif config.CRAWLER_TYPE == "commenter-profile":
+                await self.get_commenter_profiles_from_jsonl()
 
             utils.logger.info("[DouYinCrawler.start] Douyin Crawler finished ...")
 
     async def search(self) -> None:
         utils.logger.info("[DouYinCrawler.search] Begin search douyin keywords")
         dy_limit_count = 10  # douyin limit page fixed value
-        if config.CRAWLER_MAX_NOTES_COUNT < dy_limit_count:
-            config.CRAWLER_MAX_NOTES_COUNT = dy_limit_count
+        max_notes_count = config.CRAWLER_MAX_NOTES_COUNT
         start_page = config.START_PAGE  # start page number
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
@@ -136,7 +140,7 @@ class DouYinCrawler(AbstractCrawler):
             aweme_list: List[str] = []
             page = 0
             dy_search_id = ""
-            while (page - start_page + 1) * dy_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            while len(aweme_list) < max_notes_count:
                 if page < start_page:
                     utils.logger.info(f"[DouYinCrawler.search] Skip {page}")
                     page += 1
@@ -163,6 +167,8 @@ class DouYinCrawler(AbstractCrawler):
                 dy_search_id = posts_res.get("extra", {}).get("logid", "")
                 page_aweme_list = []
                 for post_item in posts_res.get("data"):
+                    if len(aweme_list) >= max_notes_count:
+                        break
                     try:
                         aweme_info: Dict = (post_item.get("aweme_info") or post_item.get("aweme_mix_info", {}).get("mix_items")[0])
                     except TypeError:
@@ -253,19 +259,101 @@ class DouYinCrawler(AbstractCrawler):
                 # Pass the list of keywords to the get_aweme_all_comments method
                 # Use fixed crawling interval
                 crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
-                await self.dy_client.get_aweme_all_comments(
+                max_comments = (
+                    dy_config.DY_MAX_COMMENTS_PER_POST
+                    if dy_config.DY_MAX_COMMENTS_PER_POST is not None
+                    else (None if config.DY_FETCH_ALL_COMMENTS else config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES)
+                )
+                comments = await self.dy_client.get_aweme_all_comments(
                     aweme_id=aweme_id,
                     crawl_interval=crawl_interval,
-                    is_fetch_sub_comments=config.ENABLE_GET_SUB_COMMENTS,
+                    is_fetch_sub_comments=config.DY_FETCH_SUB_COMMENTS,
                     callback=douyin_store.batch_update_dy_aweme_comments,
-                    max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
+                    max_count=max_comments,
                 )
+                await self.get_commenter_profiles(aweme_id, comments)
                 # Sleep after fetching comments
                 await asyncio.sleep(crawl_interval)
                 utils.logger.info(f"[DouYinCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for aweme {aweme_id}")
                 utils.logger.info(f"[DouYinCrawler.get_comments] aweme_id: {aweme_id} comments have all been obtained and filtered ...")
             except DataFetchError as e:
                 utils.logger.error(f"[DouYinCrawler.get_comments] aweme_id: {aweme_id} get comments failed, error: {e}")
+
+    async def get_commenter_profiles(self, aweme_id: str, comments: List[Dict]) -> None:
+        """Fetch each unique commenter's public profile and retain comment linkage."""
+        if not config.DY_PRESERVE_PUBLIC_USER_INFO or not config.DY_FETCH_COMMENTER_PROFILES:
+            return
+
+        commenter_comments: Dict[str, List[str]] = {}
+        for comment in comments:
+            sec_uid = comment.get("user", {}).get("sec_uid", "")
+            if sec_uid:
+                commenter_comments.setdefault(sec_uid, []).append(comment.get("cid", ""))
+
+        for sec_uid, comment_ids in commenter_comments.items():
+            try:
+                creator = await self.dy_client.get_user_info(sec_uid)
+                if creator:
+                    await douyin_store.save_creator(
+                        sec_uid,
+                        creator,
+                        source_aweme_id=aweme_id,
+                        source_comment_ids=[comment_id for comment_id in comment_ids if comment_id],
+                    )
+            except DataFetchError as e:
+                utils.logger.error(
+                    f"[DouYinCrawler.get_commenter_profiles] sec_uid: {sec_uid} "
+                    f"get profile failed, error: {e}"
+                )
+
+    async def get_commenter_profiles_from_jsonl(self) -> None:
+        """Resume public commenter-profile enrichment from normalized comment JSONL."""
+        source = dy_config.DY_COMMENTER_PROFILE_SOURCE
+        if not source:
+            raise ValueError("--commenter_profile_source is required for commenter-profile mode")
+
+        commenter_comments: Dict[str, Tuple[str, List[str]]] = {}
+        for path in glob.glob(source):
+            with open(path, encoding="utf-8") as source_file:
+                for line in source_file:
+                    comment = json.loads(line)
+                    sec_uid = comment.get("sec_uid", "")
+                    aweme_id = comment.get("aweme_id", "")
+                    comment_id = comment.get("comment_id", "")
+                    if sec_uid and aweme_id:
+                        existing_aweme_id, comment_ids = commenter_comments.setdefault(sec_uid, (aweme_id, []))
+                        if existing_aweme_id == aweme_id and comment_id:
+                            comment_ids.append(comment_id)
+
+        saved_sec_uids = set()
+        creator_glob = os.path.join(
+            config.SAVE_DATA_PATH,
+            "douyin",
+            "jsonl",
+            "*_creators_*.jsonl",
+        )
+        for path in glob.glob(creator_glob):
+            with open(path, encoding="utf-8") as creator_file:
+                for line in creator_file:
+                    saved_sec_uids.add(json.loads(line).get("sec_uid", ""))
+
+        for sec_uid, (aweme_id, comment_ids) in commenter_comments.items():
+            if sec_uid in saved_sec_uids:
+                continue
+            try:
+                creator = await self.dy_client.get_user_info(sec_uid)
+                if creator:
+                    await douyin_store.save_creator(
+                        sec_uid,
+                        creator,
+                        source_aweme_id=aweme_id,
+                        source_comment_ids=list(dict.fromkeys(comment_ids)),
+                    )
+            except DataFetchError as e:
+                utils.logger.error(
+                    f"[DouYinCrawler.get_commenter_profiles_from_jsonl] sec_uid: {sec_uid} "
+                    f"get profile failed, error: {e}"
+                )
 
     async def get_creators_and_videos(self) -> None:
         """
@@ -366,7 +454,7 @@ class DouYinCrawler(AbstractCrawler):
         使用CDP模式启动浏览器
         """
         try:
-            self.cdp_manager = CDPBrowserManager()
+            self.cdp_manager = CDPBrowserManager(connect_existing=dy_config.DY_CDP_CONNECT_EXISTING)
             browser_context = await self.cdp_manager.launch_and_connect(
                 playwright=playwright,
                 playwright_proxy=playwright_proxy,

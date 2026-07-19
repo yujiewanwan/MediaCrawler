@@ -20,12 +20,14 @@
 import asyncio
 import copy
 import json
+import random
 import urllib.parse
 from typing import TYPE_CHECKING, Any, Callable, Dict, Union, Optional
 
 import httpx
 from playwright.async_api import BrowserContext
 
+import config
 from base.base_crawler import AbstractApiClient
 from proxy.proxy_mixin import ProxyRefreshMixin
 from tools import utils
@@ -121,6 +123,15 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
             params["a_bogus"] = a_bogus
 
     async def request(self, method, url, **kwargs):
+        min_interval = max(0, config.DY_MIN_REQUEST_INTERVAL)
+        max_interval = max(min_interval, config.DY_MAX_REQUEST_INTERVAL)
+        request_delay = random.uniform(min_interval, max_interval)
+        if request_delay > 0:
+            utils.logger.info(
+                f"[DouYinClient.request] Waiting {request_delay:.1f}s before request"
+            )
+            await asyncio.sleep(request_delay)
+
         # Check whether the proxy has expired before each request
         await self._refresh_proxy_if_expired()
 
@@ -256,7 +267,7 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
         crawl_interval: float = 1.0,
         is_fetch_sub_comments=False,
         callback: Optional[Callable] = None,
-        max_count: int = 10,
+        max_count: Optional[int] = 10,
     ):
         """
         获取帖子的所有评论，包括子评论
@@ -264,21 +275,26 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
         :param crawl_interval: 抓取间隔
         :param is_fetch_sub_comments: 是否抓取子评论
         :param callback: 回调函数，用于处理抓取到的评论
-        :param max_count: 一次帖子爬取的最大评论数量
+        :param max_count: 一次帖子爬取的最大评论数量；None 表示不设本地上限
         :return: 评论列表
         """
         result = []
+        seen_comment_ids = set()
         comments_has_more = 1
         comments_cursor = 0
-        while comments_has_more and len(result) < max_count:
+        while comments_has_more and (max_count is None or len(result) < max_count):
             comments_res = await self.get_aweme_comments(aweme_id, comments_cursor)
             comments_has_more = comments_res.get("has_more", 0)
             comments_cursor = comments_res.get("cursor", 0)
-            comments = comments_res.get("comments", [])
+            comments = [
+                comment for comment in comments_res.get("comments", [])
+                if comment.get("cid") and comment.get("cid") not in seen_comment_ids
+            ]
             if not comments:
                 continue
-            if len(result) + len(comments) > max_count:
+            if max_count is not None and len(result) + len(comments) > max_count:
                 comments = comments[:max_count - len(result)]
+            seen_comment_ids.update(comment["cid"] for comment in comments)
             result.extend(comments)
             if callback:  # If there is a callback function, execute the callback function
                 await callback(aweme_id, comments)
@@ -299,10 +315,16 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
                         sub_comments_res = await self.get_sub_comments(aweme_id, comment_id, sub_comments_cursor)
                         sub_comments_has_more = sub_comments_res.get("has_more", 0)
                         sub_comments_cursor = sub_comments_res.get("cursor", 0)
-                        sub_comments = sub_comments_res.get("comments", [])
+                        sub_comments = [
+                            comment for comment in sub_comments_res.get("comments", [])
+                            if comment.get("cid") and comment.get("cid") not in seen_comment_ids
+                        ]
 
                         if not sub_comments:
                             continue
+                        if max_count is not None and len(result) + len(sub_comments) > max_count:
+                            sub_comments = sub_comments[:max_count - len(result)]
+                        seen_comment_ids.update(comment["cid"] for comment in sub_comments)
                         result.extend(sub_comments)
                         if callback:  # If there is a callback function, execute the callback function
                             await callback(aweme_id, sub_comments)

@@ -37,8 +37,9 @@ class CDPBrowserManager:
     CDP browser manager, responsible for launching and managing browsers connected via CDP
     """
 
-    def __init__(self):
+    def __init__(self, connect_existing: Optional[bool] = None):
         self.launcher = BrowserLauncher()
+        self.connect_existing = config.CDP_CONNECT_EXISTING if connect_existing is None else connect_existing
         self.browser: Optional[Browser] = None
         self.browser_context: Optional[BrowserContext] = None
         self.debug_port: Optional[int] = None
@@ -105,7 +106,7 @@ class CDPBrowserManager:
         Launch browser and connect via CDP
         """
         try:
-            if config.CDP_CONNECT_EXISTING:
+            if self.connect_existing:
                 # Connect to an existing browser that already has remote debugging enabled
                 return await self._connect_existing_browser(playwright, playwright_proxy, user_agent)
 
@@ -290,7 +291,7 @@ class CDPBrowserManager:
         Get browser WebSocket connection URL
         """
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(trust_env=False) as client:
                 response = await client.get(
                     f"http://localhost:{debug_port}/json/version", timeout=10
                 )
@@ -315,7 +316,7 @@ class CDPBrowserManager:
         Connect to browser via CDP
         """
         try:
-            if config.CDP_CONNECT_EXISTING:
+            if self.connect_existing:
                 # Existing browser remote debugging in Chrome 136+ does not expose
                 # /json/version. Connect directly and wait for user confirmation.
                 ws_url = f"ws://localhost:{self.debug_port}/devtools/browser"
@@ -488,7 +489,7 @@ class CDPBrowserManager:
                     self.browser = None
 
             # Close browser process (skip if connected to existing browser - we didn't launch it)
-            if config.CDP_CONNECT_EXISTING:
+            if self.connect_existing:
                 utils.logger.info(
                     "[CDPBrowserManager] Connected to existing browser, skipping process cleanup"
                 )
