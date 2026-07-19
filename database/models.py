@@ -16,13 +16,10 @@
 # 详细许可条款请参阅项目根目录下的LICENSE文件。
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 #
-# 教学版说明：为防止爬取到的用户个人信息被用于定位真人并私信骚扰，
-# 本 ORM 不再持久化任何可识别用户的字段（用户 ID、IP 归属地、头像、
-# 主页链接、签名、性别等一律不落库）。原始用户 ID 在提取层经
-# tools.user_hash.anonymize_user_id 转为匿名 creator_hash 后写入，
-# 仅用于"同一创作者"的内容分组；昵称保留但经 mask_nickname 中间脱敏。
-# 创作者个人档案表（XhsCreator/DyCreator/WeiboCreator/TiebaCreator/
-# ZhihuCreator/BilibiliUpInfo/BilibiliContactInfo）已整体移除。
+# 教学版默认仍可通过配置关闭抖音公开身份保存。Prime Contact fork 为抖音
+# 作品和评论增加了公开用户字段；提取层仅在 DY_PRESERVE_PUBLIC_USER_INFO
+# 开启时写入这些列，关闭时继续只写 creator_hash 和脱敏昵称。其他平台保持
+# 上游教学版的匿名存储行为。
 
 from sqlalchemy import create_engine, Column, Integer, Text, String, BigInteger
 from sqlalchemy.ext.declarative import declarative_base
@@ -88,7 +85,17 @@ class DouyinAweme(Base):
     __tablename__ = 'douyin_aweme'
     id = Column(Integer, primary_key=True, comment='主键ID')
     creator_hash = Column(String(64), index=True, comment='创作者匿名哈希')
-    nickname = Column(Text, comment='用户昵称(已脱敏)')
+    user_id = Column(String(64), index=True, comment='抖音用户ID')
+    sec_uid = Column(Text, comment='抖音安全用户ID')
+    short_user_id = Column(String(64), comment='抖音短ID')
+    user_unique_id = Column(String(128), comment='用户设置的抖音号')
+    nickname = Column(Text, comment='用户昵称')
+    avatar = Column(Text, comment='头像URL')
+    user_signature = Column(Text, comment='主页简介')
+    custom_verify = Column(Text, comment='个人认证')
+    enterprise_verify_reason = Column(Text, comment='企业认证')
+    profile_url = Column(Text, comment='主页URL')
+    ip_location = Column(Text, comment='公开IP属地')
     add_ts = Column(BigInteger, comment='添加时间戳')
     last_modify_ts = Column(BigInteger, comment='最后修改时间戳')
     aweme_id = Column(String(255), index=True, comment='作品ID')
@@ -111,7 +118,17 @@ class DouyinAwemeComment(Base):
     __tablename__ = 'douyin_aweme_comment'
     id = Column(Integer, primary_key=True, comment='主键ID')
     creator_hash = Column(String(64), index=True, comment='创作者匿名哈希')
-    nickname = Column(Text, comment='用户昵称(已脱敏)')
+    user_id = Column(String(64), index=True, comment='抖音用户ID')
+    sec_uid = Column(Text, comment='抖音安全用户ID')
+    short_user_id = Column(String(64), comment='抖音短ID')
+    user_unique_id = Column(String(128), comment='用户设置的抖音号')
+    nickname = Column(Text, comment='用户昵称')
+    avatar = Column(Text, comment='头像URL')
+    user_signature = Column(Text, comment='主页简介')
+    custom_verify = Column(Text, comment='个人认证')
+    enterprise_verify_reason = Column(Text, comment='企业认证')
+    profile_url = Column(Text, comment='主页URL')
+    ip_location = Column(Text, comment='公开IP属地')
     add_ts = Column(BigInteger, comment='添加时间戳')
     last_modify_ts = Column(BigInteger, comment='最后修改时间戳')
     comment_id = Column(String(255), index=True, comment='评论ID')

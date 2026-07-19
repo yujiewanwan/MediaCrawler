@@ -63,6 +63,7 @@ class CrawlerTypeEnum(str, Enum):
     SEARCH = "search"
     DETAIL = "detail"
     CREATOR = "creator"
+    COMMENTER_PROFILE = "commenter-profile"
 
 
 class SaveDataOptionEnum(str, Enum):
@@ -178,7 +179,7 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
             CrawlerTypeEnum,
             typer.Option(
                 "--type",
-                help="Crawler type (search=Search | detail=Detail | creator=Creator)",
+                help="Crawler type (search=Search | detail=Detail | creator=Creator | commenter-profile=Commenter profile backfill)",
                 rich_help_panel="Basic Configuration",
             ),
         ] = _coerce_enum(CrawlerTypeEnum, config.CRAWLER_TYPE, CrawlerTypeEnum.SEARCH),
@@ -265,6 +266,14 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 "--creator_id",
                 help="Creator ID list in creator mode, multiple IDs separated by commas (supports full URL or ID)",
                 rich_help_panel="Basic Configuration",
+            ),
+        ] = "",
+        commenter_profile_source: Annotated[
+            str,
+            typer.Option(
+                "--commenter_profile_source",
+                help="Comment JSONL file or glob used by Douyin commenter-profile mode",
+                rich_help_panel="Comment Configuration",
             ),
         ] = "",
         max_comments_count_singlenotes: Annotated[
@@ -401,6 +410,10 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                     _normalize_tieba_creator_url(item) for item in creator_id_list
                 ]
 
+        if commenter_profile_source and platform == PlatformEnum.DOUYIN:
+            from config import dy_config
+            dy_config.DY_COMMENTER_PROFILE_SOURCE = commenter_profile_source
+
         return SimpleNamespace(
             platform=config.PLATFORM,
             lt=config.LOGIN_TYPE,
@@ -415,6 +428,7 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
             cookies=config.COOKIES,
             specified_id=specified_id,
             creator_id=creator_id,
+            commenter_profile_source=commenter_profile_source,
         )
 
     command = typer.main.get_command(app)
