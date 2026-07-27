@@ -163,6 +163,31 @@ def test_extract_note_detail_and_comments_from_current_pc_api():
     # 教学版已移除 ip_location 等可定位真人字段
 
 
+def test_extract_comment_images_keeps_full_query_string():
+    full_image_url = (
+        "https://tiebapic.baidu.com/forum/pic/item/"
+        "4d3ea40f4bfbfbede1824e673ef0f736aec31f5b.jpg"
+        "?tbpicau=2026-08-07-05_1a6d4c2cf7f0b44155dd9071c1bda9dc"
+    )
+    api_data = {
+        "forum": {"id": 37143, "name": "海运"},
+        "thread": {"id": 8463730052, "reply_num": 228},
+        "first_floor": {"author_id": 3559850623},
+        "post_list": [{
+            "id": 152820072405,
+            "author_id": 1234567890,
+            "content": [{"type": 3, "src": full_image_url}],
+        }],
+        "user_list": [{"id": 3559850623}, {"id": 1234567890}],
+    }
+
+    extractor = TieBaExtractor()
+    note = extractor.extract_note_detail_from_api(api_data)
+    comments = extractor.extract_tieba_note_parent_comments_from_api(api_data, note)
+
+    assert comments[0].image_list == [full_image_url]
+
+
 def test_extract_creator_info_and_threads_from_current_pc_api():
     creator_api = {
         "error_code": 0,
