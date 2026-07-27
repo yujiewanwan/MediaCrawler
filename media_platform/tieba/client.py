@@ -20,6 +20,8 @@
 import asyncio
 import hashlib
 import json
+import random
+import time
 from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import urlencode, quote, parse_qs, unquote, urlparse
 
@@ -62,6 +64,9 @@ class BaiduTieBaClient(AbstractApiClient):
         self.default_ip_proxy = default_ip_proxy
         self.playwright_page = playwright_page  # Playwright page object
         self._pc_tbs = ""
+        self._sub_comment_user_id_cache: Dict[str, str] = {}
+        self._sub_comment_user_id_lookup_count_by_note: Dict[str, int] = {}
+        self._last_sub_comment_user_id_lookup_at = 0.0
 
     @staticmethod
     def _sign_pc_params(params: Dict[str, Any]) -> str:
@@ -578,6 +583,8 @@ class BaiduTieBaClient(AbstractApiClient):
                         )
                         break
 
+                    await self._resolve_sub_comment_user_ids(sub_comments)
+
                     if callback:
                         await callback(parment_comment.note_id, sub_comments)
 
@@ -594,6 +601,51 @@ class BaiduTieBaClient(AbstractApiClient):
 
         utils.logger.info(f"[BaiduTieBaClient.get_comments_all_sub_comments] Total retrieved {len(all_sub_comments)} sub-comments")
         return all_sub_comments
+
+    async def _resolve_sub_comment_user_ids(self, comments: List[TiebaComment]) -> None:
+        """Resolve second-level reply portraits one at a time with a human-scale pace."""
+        lookup_limit = max(int(config.TIEBA_SUB_COMMENT_USER_ID_LOOKUP_LIMIT), 0)
+
+        for comment in comments:
+            portrait = comment.user_portrait
+            if comment.user_id or not portrait:
+                continue
+
+            if portrait in self._sub_comment_user_id_cache:
+                comment.user_id = self._sub_comment_user_id_cache[portrait]
+                continue
+
+            note_id = comment.note_id
+            resolved_count = self._sub_comment_user_id_lookup_count_by_note.get(note_id, 0)
+            if resolved_count >= lookup_limit:
+                utils.logger.info(
+                    "[BaiduTieBaClient._resolve_sub_comment_user_ids] "
+                    "Reached per-post user ID lookup limit"
+                )
+                break
+
+            min_interval = max(float(config.TIEBA_SUB_COMMENT_USER_ID_LOOKUP_MIN_INTERVAL_SEC), 0.0)
+            jitter = max(float(config.TIEBA_SUB_COMMENT_USER_ID_LOOKUP_JITTER_SEC), 0.0)
+            elapsed = time.monotonic() - self._last_sub_comment_user_id_lookup_at
+            wait_seconds = min_interval + random.uniform(0, jitter) - elapsed
+            if wait_seconds > 0:
+                await asyncio.sleep(wait_seconds)
+
+            try:
+                creator = await self.get_creator_info_by_url(portrait)
+                user_id = creator.user_id
+            except Exception as exc:
+                utils.logger.warning(
+                    "[BaiduTieBaClient._resolve_sub_comment_user_ids] "
+                    f"Could not resolve a second-level reply user ID: {exc}"
+                )
+                user_id = ""
+            finally:
+                self._last_sub_comment_user_id_lookup_at = time.monotonic()
+
+            self._sub_comment_user_id_cache[portrait] = user_id
+            comment.user_id = user_id
+            self._sub_comment_user_id_lookup_count_by_note[note_id] = resolved_count + 1
 
     async def get_notes_by_tieba_name(self, tieba_name: str, page_num: int) -> List[TiebaNote]:
         """

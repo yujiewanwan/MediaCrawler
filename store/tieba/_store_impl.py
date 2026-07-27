@@ -104,6 +104,8 @@ class TieBaDbStoreImplement(AbstractStore):
         Args:
             content_item: content item dict
         """
+        content_item = dict(content_item)
+        content_item["image_list"] = ",".join(content_item.get("image_list") or [])
         note_id = content_item.get("note_id")
         async with get_session() as session:
             stmt = select(TiebaNote).where(TiebaNote.note_id == note_id)
@@ -123,6 +125,8 @@ class TieBaDbStoreImplement(AbstractStore):
         Args:
             comment_item: comment item dict
         """
+        comment_item = dict(comment_item)
+        comment_item["image_list"] = ",".join(comment_item.get("image_list") or [])
         comment_id = comment_item.get("comment_id")
         async with get_session() as session:
             stmt = select(TiebaComment).where(TiebaComment.comment_id == comment_id)

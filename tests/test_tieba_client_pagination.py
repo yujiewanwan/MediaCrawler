@@ -3,7 +3,7 @@
 import pytest
 
 from media_platform.tieba.client import BaiduTieBaClient
-from model.m_baidu_tieba import TiebaComment, TiebaNote
+from model.m_baidu_tieba import TiebaComment, TiebaCreator, TiebaNote
 
 
 class DummyPage:
@@ -108,3 +108,38 @@ async def test_creator_feed_walks_until_has_more_false(monkeypatch):
 
     assert pages == [1, 2]
     assert [note.note_id for note in notes] == ["1001", "1002"]
+
+
+@pytest.mark.asyncio
+async def test_sub_comment_user_id_resolution_is_cached_and_limited(monkeypatch):
+    client = BaiduTieBaClient(playwright_page=DummyPage())
+    calls = []
+
+    async def fake_get_creator_info_by_url(portrait):
+        calls.append(portrait)
+        return TiebaCreator(user_id="556677", user_nickname="test")
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr("media_platform.tieba.client.config.TIEBA_SUB_COMMENT_USER_ID_LOOKUP_LIMIT", 1)
+    monkeypatch.setattr("media_platform.tieba.client.config.TIEBA_SUB_COMMENT_USER_ID_LOOKUP_MIN_INTERVAL_SEC", 0)
+    monkeypatch.setattr("media_platform.tieba.client.config.TIEBA_SUB_COMMENT_USER_ID_LOOKUP_JITTER_SEC", 0)
+    monkeypatch.setattr("media_platform.tieba.client.asyncio.sleep", fake_sleep)
+    client.get_creator_info_by_url = fake_get_creator_info_by_url
+    comments = [
+        TiebaComment(comment_id="1", content="a", user_portrait="tb.1.same", note_id="1", note_url="", tieba_id="", tieba_name="", tieba_link=""),
+        TiebaComment(comment_id="2", content="b", user_portrait="tb.1.same", note_id="1", note_url="", tieba_id="", tieba_name="", tieba_link=""),
+        TiebaComment(comment_id="3", content="c", user_portrait="tb.1.other", note_id="1", note_url="", tieba_id="", tieba_name="", tieba_link=""),
+    ]
+
+    await client._resolve_sub_comment_user_ids(comments)
+
+    repeated = TiebaComment(
+        comment_id="4", content="d", user_portrait="tb.1.same", note_id="1", note_url="", tieba_id="", tieba_name="", tieba_link=""
+    )
+    await client._resolve_sub_comment_user_ids([repeated])
+
+    assert calls == ["tb.1.same"]
+    assert [comment.user_id for comment in comments] == ["556677", "556677", ""]
+    assert repeated.user_id == "556677"

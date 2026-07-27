@@ -30,7 +30,7 @@ from parsel import Selector
 from constant import baidu_tieba as const
 from model.m_baidu_tieba import TiebaComment, TiebaCreator, TiebaNote
 from tools import utils
-from tools.user_hash import anonymize_user_id, mask_nickname
+from tools.user_hash import anonymize_user_id
 
 GENDER_MALE = "sex_male"
 GENDER_FEMALE = "sex_female"
@@ -95,6 +95,67 @@ class TieBaExtractor:
                 text_list.append(str(text))
         return cls._normalize_text("".join(text_list))
 
+    @classmethod
+    def _extract_api_image_urls(cls, content: Any) -> List[str]:
+        """Return public image URLs embedded in a Tieba API content block."""
+        if not isinstance(content, list):
+            return []
+
+        image_urls: List[str] = []
+        seen_urls = set()
+
+        def append_url(value: Any) -> None:
+            if not isinstance(value, str):
+                return
+            url = value.strip()
+            if url.startswith("//"):
+                url = f"https:{url}"
+            if not url.startswith(("http://", "https://")) or url in seen_urls:
+                return
+            seen_urls.add(url)
+            image_urls.append(url)
+
+        def visit(value: Any, image_context: bool = False) -> None:
+            if isinstance(value, list):
+                for item in value:
+                    visit(item, image_context)
+                return
+            if not isinstance(value, dict):
+                return
+
+            item_type = str(value.get("type") or "").lower()
+            is_image_item = image_context or item_type in {"2", "3", "image", "img", "pic", "picture"}
+            for key, item in value.items():
+                key_is_image = key.lower() in {
+                    "image", "images", "img", "imgs", "pic", "pics", "picture", "pictures",
+                    "image_url", "img_url", "pic_url", "origin_src", "original_url", "original_src",
+                    "big_src", "src",
+                }
+                if key_is_image and isinstance(item, str):
+                    append_url(item)
+                elif key == "url" and is_image_item:
+                    append_url(item)
+                elif isinstance(item, (dict, list)):
+                    visit(item, is_image_item or key_is_image)
+
+        visit(content)
+        return image_urls
+
+    @classmethod
+    def _extract_html_image_urls(cls, content_html: str) -> List[str]:
+        selector = Selector(text=content_html or "")
+        image_urls: List[str] = []
+        seen_urls = set()
+        for image in selector.xpath("//img[not(contains(@class, 'BDE_Smiley'))]"):
+            url = image.xpath("@data-original | @data-src | @src").get(default="").strip()
+            if not url:
+                continue
+            absolute_url = cls._absolute_url(url)
+            if absolute_url not in seen_urls:
+                seen_urls.add(absolute_url)
+                image_urls.append(absolute_url)
+        return image_urls
+
     @staticmethod
     def _api_user_map(api_data: Dict) -> Dict[str, Dict]:
         return {str(user.get("id")): user for user in api_data.get("user_list", []) if user.get("id")}
@@ -140,12 +201,14 @@ class TieBaExtractor:
                 note_id=note_id,
                 title=self._normalize_text(item.get("title") or ""),
                 desc=self._normalize_text(item.get("content") or ""),
+                image_list=self._extract_api_image_urls(item.get("content")),
                 note_url=f"{const.TIEBA_URL}/p/{note_id}",
                 publish_time=utils.get_time_str_from_unix_time(
                     item.get("time") or item.get("create_time") or 0
                 ),
+                user_id=str(user.get("id") or ""),
                 creator_hash=anonymize_user_id(user.get("id") or user.get("portrait") or ""),
-                user_nickname=mask_nickname(user.get("show_nickname") or user.get("user_name") or ""),
+                user_nickname=user.get("show_nickname") or user.get("user_name") or "",
                 tieba_name=tieba_name,
                 tieba_link=self._tieba_link_from_name(tieba_name),
                 total_replay_num=item.get("post_num") or 0,
@@ -173,12 +236,14 @@ class TieBaExtractor:
                 or thread.get("origin_thread_info", {}).get("abstract")
                 or thread.get("origin_thread_info", {}).get("content")
             ),
+            image_list=self._extract_api_image_urls(first_floor.get("content")),
             note_url=f"{const.TIEBA_URL}/p/{note_id}",
             publish_time=utils.get_time_str_from_unix_time(
                 first_floor.get("time") or thread.get("create_time") or 0
             ),
+            user_id=str(author.get("id") or first_floor.get("author_id") or ""),
             creator_hash=anonymize_user_id(self._api_user_link(author)),
-            user_nickname=mask_nickname(author.get("name_show") or author.get("name") or ""),
+            user_nickname=author.get("name_show") or author.get("name") or "",
             tieba_name=tieba_name,
             tieba_link=self._tieba_link_from_name(tieba_name),
             total_replay_num=thread.get("reply_num") or 0,
@@ -207,9 +272,11 @@ class TieBaExtractor:
                 comment_id=comment_id,
                 sub_comment_count=item.get("sub_post_number") or 0,
                 content=self._extract_api_content_text(item.get("content")),
+                image_list=self._extract_api_image_urls(item.get("content")),
                 note_url=note_detail.note_url,
+                user_id=str(user.get("id") or item.get("author_id") or ""),
                 creator_hash=anonymize_user_id(self._api_user_link(user)),
-                user_nickname=mask_nickname(user.get("name_show") or user.get("name") or ""),
+                user_nickname=user.get("name_show") or user.get("name") or "",
                 tieba_id=tieba_id,
                 tieba_name=tieba_name,
                 tieba_link=tieba_link,
@@ -227,10 +294,11 @@ class TieBaExtractor:
         if not user:
             raise ValueError(f"Creator API response does not contain user info: {api_data}")
 
-        # 教学版：创作者个人资料不再落库，仅保留匿名哈希与脱敏昵称作内存对象。
+        # 创作者个人资料不再落库，仅保留匿名哈希与昵称作内存对象。
         return TiebaCreator(
+            user_id=str(user.get("id") or ""),
             creator_hash=anonymize_user_id(str(user.get("id", ""))),
-            user_nickname=mask_nickname(str(user.get("name_show") or user.get("name") or "")),
+            user_nickname=str(user.get("name_show") or user.get("name") or ""),
             follows=int(user.get("concern_num") or 0),
             fans=int(user.get("fans_num") or 0),
             registration_duration=str(user.get("tb_age", "")),
@@ -356,11 +424,14 @@ class TieBaExtractor:
                 desc=extractor._selector_text(
                     post, f".//div[{extractor._class_contains('p_content')}]"
                 ),
+                image_list=extractor._extract_html_image_urls(
+                    post.xpath(f".//div[{extractor._class_contains('p_content')}]").get(default="")
+                ),
                 note_url=note_url,
                 creator_hash=anonymize_user_id(extractor._absolute_url(user_selector.xpath("./@href").get(default=""))),
-                user_nickname=mask_nickname(extractor._selector_text(
+                user_nickname=extractor._selector_text(
                     post, ".//a[contains(@href, '/home/main')][1]"
-                )),
+                ),
                 tieba_name=extractor._selector_text(
                     post, f".//a[{extractor._class_contains('p_forum')}][1]"
                 ),
@@ -439,7 +510,7 @@ class TieBaExtractor:
                 desc=desc,
                 note_url=f"{const.TIEBA_URL}/p/{note_id}",
                 creator_hash="",
-                user_nickname=mask_nickname(user_nickname),
+                user_nickname=user_nickname,
                 tieba_name=tieba_name,
                 tieba_link=tieba_link,
                 publish_time=publish_time,
@@ -485,9 +556,12 @@ class TieBaExtractor:
                 desc=self._selector_text(
                     post_selector, f".//div[{self._class_contains('threadlist_abs')}]"
                 ),
+                image_list=self._extract_html_image_urls(
+                    post_selector.xpath(f".//div[{self._class_contains('threadlist_abs')}]").get(default="")
+                ),
                 note_url=const.TIEBA_URL + f"/p/{note_id}",
                 creator_hash=anonymize_user_id(self._absolute_url(user_selector.xpath("./@href").get(default=""))),
-                user_nickname=mask_nickname(user_nickname),
+                user_nickname=user_nickname,
                 tieba_name=tieba_name,
                 tieba_link=tieba_link,
                 total_replay_num=post_field_value.get("reply_num", 0),
@@ -534,9 +608,12 @@ class TieBaExtractor:
             note_id=note_id,
             title=content_selector.xpath("//title/text()").get(default="").strip(),
             desc=content_selector.xpath("//meta[@name='description']/@content").get(default="").strip(),
+            image_list=self._extract_html_image_urls(
+                first_floor_selector.xpath(f".//div[{self._class_contains('d_post_content')}]").get(default="")
+            ),
             note_url=const.TIEBA_URL + f"/p/{note_id}",
             creator_hash=anonymize_user_id(self._absolute_url(author_link)),
-            user_nickname=mask_nickname(
+            user_nickname=(
                 self._selector_text(first_floor_selector, f".//a[{self._class_contains('p_author_name')}][1]")
                 or author_value.get("user_nickname")
                 or author_value.get("user_name", "")
@@ -605,9 +682,10 @@ class TieBaExtractor:
                 ),
                 sub_comment_count=comment_content_value.get("comment_num") or 0,
                 content=utils.extract_text_from_html(content_html),
+                image_list=self._extract_html_image_urls(content_html),
                 note_url=const.TIEBA_URL + f"/p/{note_id}",
                 creator_hash=anonymize_user_id(self._absolute_url(user_selector.xpath("./@href").get(default=""))),
-                user_nickname=mask_nickname(user_nickname),
+                user_nickname=user_nickname,
                 tieba_id=str(comment_content_value.get("forum_id", "")),
                 tieba_name=tieba_name,
                 tieba_link=tieba_link,
@@ -639,12 +717,15 @@ class TieBaExtractor:
             comment_user_a_selector = comment_ele.xpath(
                 f"./a[{self._class_contains('j_user_card')} and {self._class_contains('lzl_p_p')}][1]"
             )
-            content = utils.extract_text_from_html(
-                comment_ele.xpath(f".//span[{self._class_contains('lzl_content_main')}]").get(default=""))
+            content_html = comment_ele.xpath(
+                f".//span[{self._class_contains('lzl_content_main')}]").get(default="")
+            content = utils.extract_text_from_html(content_html)
             comment = TiebaComment(
                 comment_id=str(comment_value.get("spid")), content=content,
+                image_list=self._extract_html_image_urls(content_html),
+                user_portrait=str(comment_value.get("portrait") or ""),
                 creator_hash=anonymize_user_id(self._absolute_url(comment_user_a_selector.xpath("./@href").get(default=""))),
-                user_nickname=mask_nickname(str(comment_value.get("showname") or "")),
+                user_nickname=str(comment_value.get("showname") or ""),
                 publish_time=self._selector_text(comment_ele, f".//span[{self._class_contains('lzl_time')}]"),
                 parent_comment_id=parent_comment.comment_id,
                 note_id=parent_comment.note_id, note_url=parent_comment.note_url,
@@ -675,9 +756,9 @@ class TieBaExtractor:
         if len(follow_fans_selector) == 2:
             follows, fans = self.extract_follow_and_fans(follow_fans_selector)
         user_content = userinfo_userdata_selector.get(default='')
-        # 教学版：创作者个人资料不再落库，仅保留匿名哈希与脱敏昵称作内存对象。
+        # 创作者个人资料不再落库，仅保留匿名哈希与昵称作内存对象。
         return TiebaCreator(creator_hash=anonymize_user_id(user_id or user_link),
-                            user_nickname=mask_nickname(
+                            user_nickname=(
                                 selector.xpath(".//span[@class='userinfo_username ']/text()").get(
                                     default='').strip()
                                 or user_name

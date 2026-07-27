@@ -32,3 +32,9 @@ TIEBA_CREATOR_URL_LIST = [
     "https://tieba.baidu.com/home/main/?id=tb.1.7f139e2e.6CyEwxu3VJruH_-QqpCi6g&fr=frs",
     # ........................
 ]
+
+# Second-level replies expose a portrait ID rather than the numeric user ID.
+# Resolve at most this many distinct portraits for one post, sequentially.
+TIEBA_SUB_COMMENT_USER_ID_LOOKUP_LIMIT = 20
+TIEBA_SUB_COMMENT_USER_ID_LOOKUP_MIN_INTERVAL_SEC = 8.0
+TIEBA_SUB_COMMENT_USER_ID_LOOKUP_JITTER_SEC = 3.0

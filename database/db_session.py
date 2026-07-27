@@ -16,7 +16,7 @@
 # 详细许可条款请参阅项目根目录下的LICENSE文件。
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 from contextlib import asynccontextmanager
@@ -82,6 +82,18 @@ async def create_tables(db_type: str = None):
     if engine:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_add_tieba_image_columns)
+
+
+def _add_tieba_image_columns(connection):
+    """Add the image URL columns for databases created before Tieba image support."""
+    inspector = inspect(connection)
+    for table_name in ("tieba_note", "tieba_comment"):
+        if table_name not in inspector.get_table_names():
+            continue
+        columns = {column["name"] for column in inspector.get_columns(table_name)}
+        if "image_list" not in columns:
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN image_list TEXT"))
 
 
 @asynccontextmanager
